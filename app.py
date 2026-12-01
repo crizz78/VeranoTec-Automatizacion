@@ -179,7 +179,7 @@ BASE_CSS = """
 """
 
 # ==========================================
-# VISTA 1: INICIO DE SESIÓN CERRADO (CLAVE + CONTRASEÑA)
+# VISTA 1: INICIO DE SESIÓN CERRADO (CON MOSTRAR/OCULTAR CONTRASEÑA)
 # ==========================================
 LOGIN_TEMPLATE = """
 <!DOCTYPE html>
@@ -192,6 +192,28 @@ LOGIN_TEMPLATE = """
         """ + BASE_CSS + """
         .login-box { max-width: 440px; margin: 36px auto; }
         .hint { font-size: 12px; color: #64748b; margin: -8px 0 14px; display: block; }
+        .pass-wrap {
+            position: relative;
+            margin-bottom: 14px;
+        }
+        .pass-wrap input {
+            margin-bottom: 0;
+            padding-right: 44px;
+        }
+        .toggle-pass {
+            position: absolute;
+            right: 10px;
+            top: 50%;
+            transform: translateY(-50%);
+            background: transparent;
+            border: none;
+            cursor: pointer;
+            font-size: 17px;
+            color: #475569;
+            padding: 4px;
+            line-height: 1;
+        }
+        .toggle-pass:hover { color: #0f172a; }
         .quick-box {
             background: #f8fafc;
             border: 1px dashed #94a3b8;
@@ -235,7 +257,10 @@ LOGIN_TEMPLATE = """
             <span class="hint">Solo cuentas registradas en el padrón oficial del ITMH.</span>
 
             <label for="password">Contraseña:</label>
-            <input type="password" id="password" name="password" placeholder="Ingresa tu contraseña" required autocomplete="current-password">
+            <div class="pass-wrap">
+                <input type="password" id="password" name="password" placeholder="Ingresa tu contraseña" required autocomplete="current-password">
+                <button type="button" class="toggle-pass" onclick="verPassword()" title="Mostrar u ocultar contraseña" aria-label="Mostrar u ocultar contraseña">👁️</button>
+            </div>
 
             <button type="submit" class="btn btn-primary">Ingresar al Portal</button>
         </form>
@@ -249,6 +274,20 @@ LOGIN_TEMPLATE = """
         </div>
     </div>
 </div>
+
+<script>
+    function verPassword() {
+        const input = document.getElementById('password');
+        const btn = document.querySelector('.toggle-pass');
+        if (input.type === 'password') {
+            input.type = 'text';
+            btn.textContent = '🙈';
+        } else {
+            input.type = 'password';
+            btn.textContent = '👁️';
+        }
+    }
+</script>
 </body>
 </html>
 """
