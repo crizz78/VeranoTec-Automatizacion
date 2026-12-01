@@ -1,10 +1,11 @@
 import re
 import sqlite3
 from flask import Flask, render_template_string, request, redirect, url_for, flash, session
+from werkzeug.security import generate_password_hash, check_password_hash
 from datetime import datetime
 
 app = Flask(__name__)
-app.secret_key = "veranotec_seguridad_itmh_2026"
+app.secret_key = "veranotec_seguridad_estricta_itmh_2026"
 DB_NAME = "veranotec.db"
 
 # Formato oficial ITMH: Año (24, 25 o 26) + Plantel (660) + Consecutivo (001 al 500)
@@ -24,6 +25,8 @@ def init_db():
 
     c.execute('''CREATE TABLE IF NOT EXISTS alumnos (
         num_control TEXT PRIMARY KEY,
+        correo TEXT UNIQUE,
+        password_hash TEXT,
         nombre TEXT,
         carrera TEXT,
         kardex_valido INTEGER DEFAULT 1
@@ -54,15 +57,15 @@ def init_db():
     )''')
 
     if c.execute("SELECT COUNT(*) FROM materias").fetchone()[0] == 0:
-        # Alumnos precargados vinculados por número de control (ahorra volver a pedir datos)
+        # Padrón institucional cerrado: el sistema ya conoce nombre, carrera y kárdex de cada alumno
         alumnos_init = [
-            ("24660462", "Cristofer Yahir Herrera Rodríguez", "Ing. en Sistemas Computacionales", 1),
-            ("24660101", "Alumno Simulado Sistemas 01", "Ing. en Sistemas Computacionales", 1),
-            ("25660205", "Alumno Simulado Industrial 02", "Ing. Industrial", 1),
-            ("26660015", "Alumno Simulado Gestión 03", "Ing. en Gestión Empresarial", 1),
-            ("24660333", "Alumno Sin Prerrequisito (Prueba)", "Ing. en Sistemas Computacionales", 0)
+            ("24660462", "24660462@matehuala.tecnm.mx", generate_password_hash("Itmh2026*"), "Cristofer Yahir Herrera Rodríguez", "Ing. en Sistemas Computacionales", 1),
+            ("24660101", "24660101@matehuala.tecnm.mx", generate_password_hash("Verano2026"), "Ana Sofía Martínez López", "Ing. en Sistemas Computacionales", 1),
+            ("24660333", "24660333@matehuala.tecnm.mx", generate_password_hash("Verano2026"), "Luis Fernando Gómez Ruiz", "Ing. en Sistemas Computacionales", 0),
+            ("25660205", "25660205@matehuala.tecnm.mx", generate_password_hash("Verano2026"), "Valeria Torres Mendoza", "Ing. Industrial", 1),
+            ("26660015", "26660015@matehuala.tecnm.mx", generate_password_hash("Verano2026"), "Diego Alejandro Silva Cruz", "Ing. en Gestión Empresarial", 1)
         ]
-        c.executemany("INSERT INTO alumnos VALUES (?, ?, ?, ?)", alumnos_init)
+        c.executemany("INSERT INTO alumnos VALUES (?, ?, ?, ?, ?, ?)", alumnos_init)
 
         materias_init = [
             ("FIS-01", "Ing. en Sistemas Computacionales", "SCC-1007", "Fundamentos de Ingeniería de Software", "Ing. Roberto Martínez", "Lun-Vie 08:00 - 10:00 | Aula CC-2", "Fundamentos de Programación", "$1,450.00 MXN", 6, "Disponible (Falta 1 lugar)"),
@@ -74,8 +77,8 @@ def init_db():
         c.executemany("INSERT INTO materias VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", materias_init)
 
         # Precarga interna de 5 lugares ocupados en SCC-1007 (al entrar 1 alumno se completa el grupo 6/6)
-        precarga_fis = [(f"2466090{i}", "FIS-01", None, 0, "2026-11-26 08:00:00", None) for i in range(1, 6)]
-        precarga_mat = [(f"2566091{i}", "MAT-02", None, 0, "2026-11-26 08:00:00", None) for i in range(1, 4)]
+        precarga_fis = [(f"2466090{i}", "FIS-01", None, 0, "2026-11-30 08:00:00", None) for i in range(1, 6)]
+        precarga_mat = [(f"2566091{i}", "MAT-02", None, 0, "2026-11-30 08:00:00", None) for i in range(1, 4)]
         c.executemany("INSERT INTO inscripciones (num_control, materia_id, referencia, pagado, fecha_registro, fecha_pago) VALUES (?, ?, ?, ?, ?, ?)", precarga_fis + precarga_mat)
 
     conn.commit()
@@ -88,7 +91,6 @@ BASE_CSS = """
     :root {
         --azul-tecnm: #1b396a;
         --azul-oscuro: #0f172a;
-        --azul-claro: #e0f2fe;
         --verde: #16a34a;
         --verde-claro: #dcfce7;
         --ambar: #d97706;
@@ -135,7 +137,7 @@ BASE_CSS = """
     .card h2 { margin: 0 0 6px; font-size: 18px; color: var(--azul-oscuro); }
     .subtitle { margin: 0 0 16px; font-size: 13.5px; color: #64748b; line-height: 1.45; }
     label { display: block; font-weight: 600; font-size: 13.5px; margin-bottom: 6px; color: #334155; }
-    input[type="text"], select {
+    input[type="text"], input[type="password"] {
         width: 100%;
         padding: 11px 12px;
         border: 1px solid var(--borde);
@@ -177,7 +179,7 @@ BASE_CSS = """
 """
 
 # ==========================================
-# VISTA 1: INICIO DE SESIÓN OBLIGATORIO
+# VISTA 1: INICIO DE SESIÓN CERRADO (CLAVE + CONTRASEÑA)
 # ==========================================
 LOGIN_TEMPLATE = """
 <!DOCTYPE html>
@@ -188,16 +190,17 @@ LOGIN_TEMPLATE = """
     <title>Acceso Estudiantes | VeranoTec ITMH</title>
     <style>
         """ + BASE_CSS + """
-        .login-box { max-width: 460px; margin: 36px auto; }
+        .login-box { max-width: 440px; margin: 36px auto; }
         .hint { font-size: 12px; color: #64748b; margin: -8px 0 14px; display: block; }
         .quick-box {
             background: #f8fafc;
             border: 1px dashed #94a3b8;
             border-radius: 8px;
             padding: 12px;
-            margin-top: 16px;
+            margin-top: 18px;
             font-size: 12.5px;
             color: #475569;
+            line-height: 1.55;
         }
     </style>
 </head>
@@ -215,8 +218,8 @@ LOGIN_TEMPLATE = """
 
 <div class="container">
     <div class="card login-box">
-        <h2>Iniciar Sesión como Estudiante</h2>
-        <p class="subtitle">Por privacidad y seguridad, ingresa con tu <strong>Número de Control oficial</strong> para consultar únicamente los cursos de tu carrera y tus trámites personales.</p>
+        <h2>Iniciar Sesión</h2>
+        <p class="subtitle">Ingresa tu <strong>Número de Control</strong> (o correo institucional) y tu <strong>contraseña</strong>. El sistema cargará automáticamente tu perfil académico.</p>
 
         {% with messages = get_flashed_messages(with_categories=true) %}
           {% if messages %}
@@ -227,33 +230,22 @@ LOGIN_TEMPLATE = """
         {% endwith %}
 
         <form action="/login" method="POST">
-            <label for="num_control">Número de Control (ITMH):</label>
-            <input type="text" id="num_control" name="num_control" placeholder="Ej. 24660462" maxlength="8"
-                   pattern="(24|25|26)660(00[1-9]|0[1-9][0-9]|[1-4][0-9]{2}|500)"
-                   title="Formato oficial: Año (24, 25 o 26) + Plantel (660) + Consecutivo (001 al 500)" required>
-            <span class="hint">Formato válido: Año (<b>24-26</b>) + Plantel (<b>660</b>) + Lista (<b>001-500</b>).</span>
+            <label for="usuario">Número de Control o Correo Institucional:</label>
+            <input type="text" id="usuario" name="usuario" placeholder="Ej. 24660462 o 24660462@matehuala.tecnm.mx" required autocomplete="username">
+            <span class="hint">Solo cuentas registradas en el padrón oficial del ITMH.</span>
 
-            <div id="campos_nuevos">
-                <label for="nombre">Nombre Completo (si es tu primer ingreso):</label>
-                <input type="text" id="nombre" name="nombre" placeholder="Opcional si ya estás registrado (ej. 24660462)">
+            <label for="password">Contraseña:</label>
+            <input type="password" id="password" name="password" placeholder="Ingresa tu contraseña" required autocomplete="current-password">
 
-                <label for="carrera">Carrera (si es tu primer ingreso):</label>
-                <select id="carrera" name="carrera">
-                    <option value="Ing. en Sistemas Computacionales">Ing. en Sistemas Computacionales</option>
-                    <option value="Ing. Industrial">Ing. Industrial</option>
-                    <option value="Ing. en Gestión Empresarial">Ing. en Gestión Empresarial</option>
-                </select>
-            </div>
-
-            <button type="submit" class="btn btn-primary">Entrar a Mi Portal de Verano</button>
+            <button type="submit" class="btn btn-primary">Ingresar al Portal</button>
         </form>
 
         <div class="quick-box">
-            <strong>Matrículas vinculadas precargadas (solo escribe el número y entra):</strong><br>
-            • <code>24660462</code> — Cristofer Yahir Herrera (Sistemas · Kárdex válido)<br>
-            • <code>24660101</code> — Alumno Sistemas 01 (Sistemas · Kárdex válido)<br>
-            • <code>24660333</code> — Alumno Prueba Bloqueo (Sistemas · Sin prerrequisito)<br>
-            • <code>25660205</code> — Alumno Industrial 02 (Ing. Industrial)
+            <strong>Cuentas de prueba habilitadas para evaluación:</strong><br>
+            • Control: <code>24660462</code> &nbsp;|&nbsp; Pass: <code>Itmh2026*</code> (Sistemas · Kárdex OK)<br>
+            • Control: <code>24660101</code> &nbsp;|&nbsp; Pass: <code>Verano2026</code> (Sistemas · Kárdex OK)<br>
+            • Control: <code>24660333</code> &nbsp;|&nbsp; Pass: <code>Verano2026</code> (Sistemas · Sin prerrequisito)<br>
+            • Control: <code>25660205</code> &nbsp;|&nbsp; Pass: <code>Verano2026</code> (Ing. Industrial)
         </div>
     </div>
 </div>
@@ -316,7 +308,7 @@ PORTAL_TEMPLATE = """
         <img src="{{ url_for('static', filename='logo_tecnm.png') }}" alt="TecNM" class="logo-tecnm" onerror="this.style.display='none'">
         <div class="brand-text">
             <h1>VeranoTec · Portal del Estudiante</h1>
-            <p>Instituto Tecnológico de Matehuala · Sesión Privada</p>
+            <p>Instituto Tecnológico de Matehuala · Sesión Autenticada</p>
         </div>
     </div>
     <div class="right-actions">
@@ -338,19 +330,18 @@ PORTAL_TEMPLATE = """
       {% endif %}
     {% endwith %}
 
-    <!-- DATOS VINCULADOS AUTOMÁTICAMENTE AL NÚMERO DE CONTROL -->
     <div class="profile-banner">
         <div>
             <h2>Bienvenido(a), {{ alumno['nombre'] }}</h2>
-            <p><strong>No. de Control:</strong> {{ alumno['num_control'] }} &nbsp;|&nbsp; <strong>Carrera:</strong> {{ alumno['carrera'] }} &nbsp;|&nbsp; <strong>Kárdex:</strong> {{ 'Aprobado para solicitar' if alumno['kardex_valido'] == 1 else 'Adeuda prerrequisitos' }}</p>
+            <p><strong>No. de Control:</strong> {{ alumno['num_control'] }} &nbsp;|&nbsp; <strong>Carrera:</strong> {{ alumno['carrera'] }} &nbsp;|&nbsp; <strong>Kárdex:</strong> {{ 'Sin adeudo de prerrequisitos' if alumno['kardex_valido'] == 1 else 'Adeuda prerrequisitos' }}</p>
         </div>
-        <span class="pill pill-open">Datos vinculados automáticamente</span>
+        <span class="pill pill-open">Identidad Verificada</span>
     </div>
 
     <!-- PASO 1: CURSOS PERSONALIZADOS DE SU CARRERA -->
     <div class="card">
         <h2>Paso 1 · Cursos de Verano Disponibles para {{ alumno['carrera'] }}</h2>
-        <p class="subtitle">Solo se muestran las materias de tu carrera. Cada grupo abre y cierra automáticamente al completar <strong>6 alumnos inscritos</strong>. Haz clic en <strong>Solicitar</strong> en la materia que deseas cursar.</p>
+        <p class="subtitle">Se muestran únicamente las asignaturas de tu carrera. Cada grupo abre y cierra automáticamente al completar <strong>6 alumnos inscritos</strong>.</p>
 
         <div class="grid">
             {% for m in materias %}
@@ -397,7 +388,7 @@ PORTAL_TEMPLATE = """
     <!-- PASO 2: MIS SOLICITUDES PRIVADAS, PAGO Y COMPROBANTE PDF -->
     <div class="card">
         <h2>Paso 2 · Mis Solicitudes, Autorización de Pago y Comprobantes</h2>
-        <p class="subtitle">Aquí solo ves tus propios trámites. Cuando el grupo llega a <strong>6 alumnos</strong>, se autoriza el curso y puedes descargar tu <strong>Orden de Pago</strong> o tu <strong>Comprobante Oficial de Inscripción</strong>.</p>
+        <p class="subtitle">Aquí solo ves tus propios trámites. Al completarse el grupo (<strong>6 alumnos</strong>), puedes descargar tu <strong>Orden de Pago</strong> o pagar en línea para obtener tu <strong>Comprobante Oficial</strong>.</p>
 
         {% if mis_solicitudes %}
         <div class="table-wrap">
@@ -564,7 +555,7 @@ def index():
         conn.close()
         return redirect(url_for("index"))
 
-    # Solo muestra materias de la carrera del alumno logueado
+    # Solo muestra materias de la carrera del alumno autenticado
     materias = conn.execute("""
         SELECT m.*, COUNT(i.id) as total_inscritos 
         FROM materias m LEFT JOIN inscripciones i ON m.id = i.materia_id 
@@ -572,7 +563,7 @@ def index():
         GROUP BY m.id
     """, (alumno["carrera"],)).fetchall()
 
-    # Solo muestra solicitudes del alumno logueado (privacidad)
+    # Solo muestra solicitudes del alumno autenticado
     mis_solicitudes = conn.execute("""
         SELECT i.*, m.clave, m.nombre as materia_nombre, m.docente, m.horario, m.minimo,
                (SELECT COUNT(*) FROM inscripciones WHERE materia_id = m.id) as total_grupo
@@ -587,28 +578,30 @@ def index():
 
 @app.route("/login", methods=["POST"])
 def login():
-    nc = request.form.get("num_control", "").strip()
-    nombre = request.form.get("nombre", "").strip()
-    carrera = request.form.get("carrera", "Ing. en Sistemas Computacionales")
+    usuario = request.form.get("usuario", "").strip().lower()
+    password = request.form.get("password", "")
+
+    # Si escribió correo institucional, extrae el número de control
+    nc = usuario.split("@")[0] if "@" in usuario else usuario
 
     if not REGEX_CONTROL.match(nc):
-        flash(f"Acceso denegado: El número de control '{nc}' no cumple el formato oficial del ITMH (Año 24-26 + 660 + Consecutivo 001-500).", "err")
+        flash("Acceso denegado: Formato de matrícula inválido. Usa tu número de control oficial (ej. 24660462).", "err")
         return redirect(url_for("index"))
 
     conn = get_db()
-    alumno = conn.execute("SELECT * FROM alumnos WHERE num_control = ?", (nc,)).fetchone()
-
-    if not alumno:
-        if not nombre:
-            conn.close()
-            flash("Como es tu primer ingreso con esta matrícula, escribe tu nombre completo y selecciona tu carrera para vincular tus datos.", "err")
-            return redirect(url_for("index"))
-        conn.execute("INSERT INTO alumnos (num_control, nombre, carrera, kardex_valido) VALUES (?, ?, ?, 1)", (nc, nombre, carrera))
-        conn.commit()
-
+    alumno = conn.execute(
+        "SELECT * FROM alumnos WHERE num_control = ? OR LOWER(correo) = ?",
+        (nc, usuario)
+    ).fetchone()
     conn.close()
-    session["num_control"] = nc
-    flash("Sesión iniciada correctamente. Tus datos escolares y cursos disponibles fueron cargados.", "ok")
+
+    # Validación estricta: la cuenta debe existir en el padrón y coincidir su contraseña
+    if not alumno or not check_password_hash(alumno["password_hash"], password):
+        flash("Credenciales incorrectas: El usuario no está registrado en el padrón institucional o la contraseña no coincide.", "err")
+        return redirect(url_for("index"))
+
+    session["num_control"] = alumno["num_control"]
+    flash(f"Bienvenido(a), {alumno['nombre']}. Tus datos escolares fueron cargados automáticamente.", "ok")
     return redirect(url_for("index"))
 
 @app.route("/logout")
@@ -633,27 +626,23 @@ def solicitar():
         conn.close()
         return redirect(url_for("index"))
 
-    # Validación 1: Kárdex vinculado
     if alumno["kardex_valido"] != 1:
         conn.close()
         flash(f"Solicitud bloqueada: Tu kárdex indica que aún no apruebas el prerrequisito ({materia['prerrequisito']}).", "err")
         return redirect(url_for("index"))
 
-    # Validación 2: Cupo máximo estricto (6 alumnos)
     total_actual = conn.execute("SELECT COUNT(*) FROM inscripciones WHERE materia_id = ?", (mid,)).fetchone()[0]
     if total_actual >= materia["minimo"]:
         conn.close()
         flash(f"Grupo lleno: {materia['nombre']} ya completó sus {materia['minimo']} lugares disponibles.", "err")
         return redirect(url_for("index"))
 
-    # Validación 3: Máximo 2 materias de verano
     materias_alumno = conn.execute("SELECT COUNT(*) FROM inscripciones WHERE num_control = ?", (nc,)).fetchone()[0]
     if materias_alumno >= 2:
         conn.close()
         flash("Límite reglamentario alcanzado: Solo puedes solicitar hasta 2 materias en verano.", "err")
         return redirect(url_for("index"))
 
-    # Validación 4: Evitar duplicados
     existe = conn.execute("SELECT 1 FROM inscripciones WHERE num_control = ? AND materia_id = ?", (nc, mid)).fetchone()
     if existe:
         conn.close()
@@ -734,7 +723,7 @@ def reiniciar_demo():
     conn.close()
     init_db()
     session.clear()
-    flash("Simulación reiniciada correctamente. Inicia sesión con tu número de control.", "ok")
+    flash("Simulación reiniciada correctamente. Inicia sesión con una cuenta autorizada.", "ok")
     return redirect(url_for("index"))
 
 init_db()
